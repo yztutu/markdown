@@ -23,6 +23,43 @@ interface BlockParseBudget {
 const maxBlockDepth = 64
 const fenceStart = /^( {0,3})(`{3,}|~{3,})(.*)$/
 
+// CommonMark HTML block start condition 6: the tag name of an open or
+// closing tag is one of the block-level tag names. Condition 7 covers any
+// other complete tag, but only when it is alone on its line.
+const blockLevelHtmlTagNames = new Set([
+  'address', 'article', 'aside', 'base', 'basefont', 'blockquote', 'body',
+  'caption', 'center', 'col', 'colgroup', 'dd', 'details', 'dialog', 'dir',
+  'div', 'dl', 'dt', 'fieldset', 'figcaption', 'figure', 'footer', 'form',
+  'frame', 'frameset', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'head', 'header',
+  'hr', 'html', 'iframe', 'legend', 'li', 'link', 'main', 'menu', 'menuitem',
+  'nav', 'noframes', 'ol', 'optgroup', 'option', 'p', 'param', 'search',
+  'section', 'summary', 'table', 'tbody', 'td', 'tfoot', 'th', 'thead',
+  'title', 'tr', 'track', 'ul',
+])
+
+const htmlBlockTagName = /^ {0,3}<\/?([A-Za-z][A-Za-z0-9-]*)(?=[\s>\/]|$)/
+
+// A complete open or closing tag alone on its line. The attribute shape
+// mirrors isInlineHtml in inline.ts.
+const htmlOpenTagAlone =
+  /^ {0,3}<[A-Za-z][\w:-]*(?:\s+[A-Za-z_:][\w:.-]*(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*\s*\/?>\s*$/
+const htmlClosingTagAlone = /^ {0,3}<\/[A-Za-z][\w:-]*\s*>\s*$/
+
+// A line that can open a raw HTML block on its own: a comment, a
+// pre/script/style/textarea opener (condition 1), or a block-level tag
+// (condition 6). A complete tag of any other name only opens a block when it
+// is alone on its line (condition 7), so it never interrupts a paragraph.
+function isHtmlBlockStart(line: string): boolean {
+  if (/^ {0,3}<!--/.test(line)) return true
+  if (/^ {0,3}<(pre|script|style|textarea)/i.test(line)) return true
+  const tagName = htmlBlockTagName.exec(line)?.[1]
+  return tagName !== undefined && blockLevelHtmlTagNames.has(tagName.toLowerCase())
+}
+
+function isCompleteHtmlTagLine(line: string): boolean {
+  return htmlOpenTagAlone.test(line) || htmlClosingTagAlone.test(line)
+}
+
 export function parseMarkdown(markdown: string, options: ParseOptions = {}): MarkdownDocument {
   let lines = normalizeInput(markdown).split('\n')
   let frontmatter: string | undefined
@@ -256,7 +293,7 @@ function createBlockParser(
           itemLines.push(stripIndent(line, marker.contentIndent))
           cursor++
         } else {
-          if (isBlockStart(line, next())) break
+          if (isBlockStart(line, next(), options.allowHtml)) break
           itemLines.push(line.trimStart())
           cursor++
         }
@@ -289,7 +326,7 @@ function createBlockParser(
 
     while (cursor < inputLines.length) {
       const line = current()
-      if (isBlank(line) || isBlockStart(line, next())) break
+      if (isBlank(line) || isBlockStart(line, next(), options.allowHtml)) break
       const values = splitTableRow(line)
       rows.push(Array.from({ length: columns }, (_, index) => cell(values[index] ?? '', options)))
       cursor++
@@ -305,16 +342,20 @@ function createBlockParser(
 
   function parseHtmlBlock(): BlockNode | undefined {
     if (!options.allowHtml) return
-    const startTag = /^ {0,3}<(?:[A-Za-z]|(!--)|\/[A-Za-z])/.exec(current())
-    if (!startTag) return
-
-    const start = cursor
-    if (startTag[1]) {
+    const line = current()
+    if (/^ {0,3}<!--/.test(line)) {
+      const start = cursor
       while (cursor < inputLines.length && !inputLines[cursor++]!.includes('-->')) {}
-    } else {
-      while (cursor < inputLines.length && !isBlank(current())) cursor++
+      return { type: 'html', value: inputLines.slice(start, cursor).join('\n') }
     }
 
+    // A line starting with an inline tag such as `<b>Note</b> see ...` is
+    // not an HTML block: only a block-level tag (condition 6) or a complete
+    // tag alone on its line (condition 7) opens one.
+    if (!isHtmlBlockStart(line) && !isCompleteHtmlTagLine(line)) return undefined
+
+    const start = cursor
+    while (cursor < inputLines.length && !isBlank(current())) cursor++
     return { type: 'html', value: inputLines.slice(start, cursor).join('\n') }
   }
 
@@ -324,7 +365,7 @@ function createBlockParser(
     while (cursor < inputLines.length) {
       const line = current()
       if (isBlank(line)) break
-      if (lines.length > 0 && isBlockStart(line, next())) break
+      if (lines.length > 0 && isBlockStart(line, next(), options.allowHtml)) break
       lines.push(line.trim())
       cursor++
     }
@@ -488,11 +529,12 @@ function leadingSpaces(line: string): number {
   return /^ */.exec(line)![0].length
 }
 
-function isBlockStart(line: string, next?: string): boolean {
+function isBlockStart(line: string, next?: string, allowHtml?: boolean): boolean {
   const marker = listMarker(line)
   return (
     /^ {0,3}(?:`{3,}|~{3,}|#{1,6}(?:\s|$)|([-*_])(?:\s*\1){2,}\s*$|>)/.test(line) ||
     (marker !== undefined && (!marker.ordered || marker.number === 1)) ||
+    (!!allowHtml && isHtmlBlockStart(line)) ||
     (!!next && looksLikeTableHeader(line, next))
   )
 }

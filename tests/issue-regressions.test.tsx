@@ -160,3 +160,90 @@ describe('GitHub issue triage', () => {
     expect(normalizeStaticMarkup(octane)).toBe(normalizeStaticMarkup(react))
   })
 })
+
+describe('inline tags do not open raw HTML blocks (#46)', () => {
+  it('parses a paragraph starting with an inline tag as a paragraph', () => {
+    const source = '<b>Note</b> see [the docs](https://example.com) and **this**'
+    const document = parseMarkdown(source, { allowHtml: true })
+
+    expect(document.children).toMatchObject([{ type: 'paragraph' }])
+    expect(renderHtml(source, { allowHtml: true })).toBe(
+      '<p><b>Note</b> see <a href="https://example.com">the docs</a> and <strong>this</strong></p>',
+    )
+  })
+
+  it('parses a list item starting with an inline tag as a list item', () => {
+    const source = '- <code>id</code> renamed ([PR](https://example.com))'
+
+    expect(renderHtml(source, { allowHtml: true })).toBe(
+      '<ul>\n<li><code>id</code> renamed (<a href="https://example.com">PR</a>)</li>\n</ul>',
+    )
+  })
+
+  it('parses a block quote starting with an inline tag as a quote', () => {
+    const source = '> <b>q</b> see [link](https://example.com)'
+
+    expect(renderHtml(source, { allowHtml: true })).toBe(
+      '<blockquote>\n<p><b>q</b> see <a href="https://example.com">link</a></p>\n</blockquote>',
+    )
+  })
+
+  it('keeps attributes on the opening tag inline', () => {
+    const source = '<span class="note">hi</span> and [link](https://example.com)'
+
+    expect(renderHtml(source, { allowHtml: true })).toBe(
+      '<p><span class="note">hi</span> and <a href="https://example.com">link</a></p>',
+    )
+  })
+
+  it('does not open a block for a closing inline tag with trailing text', () => {
+    const source = '</span> trailing [link](https://example.com)'
+
+    expect(renderHtml(source, { allowHtml: true })).toBe(
+      '<p></span> trailing <a href="https://example.com">link</a></p>',
+    )
+  })
+
+  it('does not treat an open tag plus text as a lone tag', () => {
+    expect(renderHtml('<b>Note</b>', { allowHtml: true })).toBe('<p><b>Note</b></p>')
+  })
+
+  it('still treats pre, script, style and textarea openers as HTML blocks', () => {
+    expect(renderHtml('<pre>code</pre>', { allowHtml: true })).toBe('<pre>code</pre>')
+    expect(renderHtml('<script>var x = 1</script>', { allowHtml: true })).toBe('<script>var x = 1</script>')
+    expect(renderHtml('<style>a { color: red }</style>', { allowHtml: true })).toBe('<style>a { color: red }</style>')
+  })
+
+  it('still treats a complete tag alone on its line as an HTML block', () => {
+    const document = parseMarkdown('<b>\n\ntext', { allowHtml: true })
+    expect(document.children).toMatchObject([{ type: 'html', value: '<b>' }, { type: 'paragraph' }])
+
+    const closing = parseMarkdown('</span>\n\ntext', { allowHtml: true })
+    expect(closing.children).toMatchObject([{ type: 'html', value: '</span>' }, { type: 'paragraph' }])
+  })
+
+  it('still treats block-level tags as HTML blocks', () => {
+    expect(renderHtml('<div>\nfoo\n</div>', { allowHtml: true })).toBe('<div>\nfoo\n</div>')
+    expect(renderHtml('<div data-x="1">ok</div>', { allowHtml: true })).toBe('<div data-x="1">ok</div>')
+    expect(renderHtml('<details open>\nfoo\n</details>', { allowHtml: true })).toBe('<details open>\nfoo\n</details>')
+  })
+
+  it('still ends an HTML comment block at its closer', () => {
+    const source = '<!-- note --> trailing [link](https://example.com)'
+
+    expect(renderHtml(source, { allowHtml: true })).toBe('<!-- note --> trailing [link](https://example.com)')
+  })
+
+  it('lets a block-level tag interrupt a paragraph but not a lone inline tag', () => {
+    expect(renderHtml('text\n<div>block</div>', { allowHtml: true })).toBe('<p>text</p>\n<div>block</div>')
+    expect(renderHtml('text\n<b>Note</b>\nmore', { allowHtml: true })).toBe('<p>text\n<b>Note</b>\nmore</p>')
+  })
+
+  it('escapes the tags when raw HTML is not allowed', () => {
+    const source = '<b>Note</b> see [the docs](https://example.com) and **this**'
+
+    expect(renderHtml(source)).toBe(
+      '<p>&lt;b&gt;Note&lt;/b&gt; see <a href="https://example.com">the docs</a> and <strong>this</strong></p>',
+    )
+  })
+})
